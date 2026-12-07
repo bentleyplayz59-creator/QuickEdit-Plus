@@ -4,7 +4,7 @@ on:
     branches: [ main ]
   workflow_dispatch:
 permissions:
-  contents: read
+  contents: write
 concurrency:
   group: android-build-${{ github.ref }}
   cancel-in-progress: true
@@ -61,6 +61,15 @@ jobs:
           path: app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
           retention-days: 90
+      - name: Publish signed APK as a direct GitHub Release download
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.${{ github.run_number }}
+          name: QuickEdit Plus v1.0.${{ github.run_number }}
+          files: app/build/outputs/apk/release/app-release.apk
+          generate_release_notes: false
+          make_latest: true
+
       - name: Upload generated logo
         uses: actions/upload-artifact@v4
         with:
