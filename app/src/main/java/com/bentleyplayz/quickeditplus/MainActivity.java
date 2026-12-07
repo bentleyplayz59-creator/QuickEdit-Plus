@@ -35,8 +35,8 @@ import org.json.JSONObject;
 
 public class MainActivity extends Activity {
   static final int OPEN = 10, CREATE = 11, REEDIT = 12;
-  static final String ANDROID_DATA_TREE_URI =
-      "content://com.android.externalstorage.documents/tree/primary%3AAndroid%2Fdata";
+  static final String EXTERNAL_STORAGE_DOC_AUTHORITY = "com.android.externalstorage.documents";
+  static final String ANDROID_DATA_DOC_ID = "primary:Android/data";
   EditText editor;
   TextView name, status;
   Uri uri;
@@ -204,28 +204,30 @@ public class MainActivity extends Activity {
     launchOpen(OPEN);
   }
 
-  int fullWriteGrantFlags() {
-    return Intent.FLAG_GRANT_READ_URI_PERMISSION
-        | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-        | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION;
+  Uri androidDataInitialUri() {
+    return uri != null
+        ? uri
+        : DocumentsContract.buildDocumentUri(EXTERNAL_STORAGE_DOC_AUTHORITY, ANDROID_DATA_DOC_ID);
   }
 
-  Uri androidDataInitialUri() {
-    if (uri != null) {
-      String raw = uri.toString();
-      if (raw.contains("Android%2Fdata") || raw.contains("Android/data")) {
-        return uri;
-      }
+  Intent withWriteFlags(Intent intent, Uri targetUri) {
+    int flags =
+        Intent.FLAG_GRANT_READ_URI_PERMISSION
+            | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION;
+    intent.addFlags(flags);
+    intent.putExtra("android.content.extra.SHOW_ADVANCED", true);
+    if (targetUri != null) {
+      intent.putExtra(DocumentsContract.EXTRA_INITIAL_URI, targetUri);
     }
-    return Uri.parse(ANDROID_DATA_TREE_URI);
+    return intent;
   }
 
   void launchOpen(int request) {
     Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
     i.addCategory(Intent.CATEGORY_OPENABLE);
     i.setType("*/*");
-    i.addFlags(fullWriteGrantFlags());
-    i.putExtra(DocumentsContract.EXTRA_INITIAL_URI, androidDataInitialUri());
+    withWriteFlags(i, androidDataInitialUri());
     startActivityForResult(i, request);
   }
 
@@ -234,18 +236,15 @@ public class MainActivity extends Activity {
       open();
       return;
     }
-    int writeFlags = fullWriteGrantFlags();
     Intent editIntent = new Intent(Intent.ACTION_EDIT);
     editIntent.setDataAndType(uri, mime());
-    editIntent.addFlags(writeFlags);
-    editIntent.putExtra(DocumentsContract.EXTRA_INITIAL_URI, androidDataInitialUri());
+    withWriteFlags(editIntent, uri);
     try {
       startActivityForResult(Intent.createChooser(editIntent, "Edit document"), REEDIT);
     } catch (ActivityNotFoundException ex) {
       Intent viewIntent = new Intent(Intent.ACTION_VIEW);
       viewIntent.setDataAndType(uri, mime());
-      viewIntent.addFlags(writeFlags);
-      viewIntent.putExtra(DocumentsContract.EXTRA_INITIAL_URI, androidDataInitialUri());
+      withWriteFlags(viewIntent, uri);
       try {
         startActivityForResult(Intent.createChooser(viewIntent, "Open document"), REEDIT);
       } catch (ActivityNotFoundException ignored) {
@@ -332,9 +331,8 @@ public class MainActivity extends Activity {
     Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
     i.addCategory(Intent.CATEGORY_OPENABLE);
     i.setType(mime());
-    i.addFlags(fullWriteGrantFlags());
+    withWriteFlags(i, androidDataInitialUri());
     i.putExtra(Intent.EXTRA_TITLE, filename);
-    i.putExtra(DocumentsContract.EXTRA_INITIAL_URI, androidDataInitialUri());
     startActivityForResult(i, CREATE);
   }
 
@@ -423,12 +421,15 @@ public class MainActivity extends Activity {
     incomingAction = i.getAction();
     incomingFlags = i.getFlags();
     writeGranted = (incomingFlags & Intent.FLAG_GRANT_WRITE_URI_PERMISSION) != 0;
-    if ((incomingFlags & Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION) != 0) {
-      int modes =
-          incomingFlags
-              & (Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+    int persistModes =
+        incomingFlags
+            & (Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+    if (persistModes == 0 && (incomingFlags & Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION) != 0) {
+      persistModes = Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION;
+    }
+    if ((incomingFlags & Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION) != 0 && persistModes != 0) {
       try {
-        getContentResolver().takePersistableUriPermission(u, modes);
+        getContentResolver().takePersistableUriPermission(u, persistModes);
       } catch (Exception e) {
         Log.w("QuickEditPlus", "Could not retain URI grant", e);
       }
