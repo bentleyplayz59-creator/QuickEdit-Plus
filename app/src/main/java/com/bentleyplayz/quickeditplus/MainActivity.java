@@ -35,6 +35,8 @@ import org.json.JSONObject;
 
 public class MainActivity extends Activity {
   static final int OPEN = 10, CREATE = 11, REEDIT = 12;
+  static final String ANDROID_DATA_TREE_URI =
+      "content://com.android.externalstorage.documents/tree/primary%3AAndroid%2Fdata";
   EditText editor;
   TextView name, status;
   Uri uri;
@@ -202,17 +204,28 @@ public class MainActivity extends Activity {
     launchOpen(OPEN);
   }
 
+  int fullWriteGrantFlags() {
+    return Intent.FLAG_GRANT_READ_URI_PERMISSION
+        | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+        | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION;
+  }
+
+  Uri androidDataInitialUri() {
+    if (uri != null) {
+      String raw = uri.toString();
+      if (raw.contains("Android%2Fdata") || raw.contains("Android/data")) {
+        return uri;
+      }
+    }
+    return Uri.parse(ANDROID_DATA_TREE_URI);
+  }
+
   void launchOpen(int request) {
     Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
     i.addCategory(Intent.CATEGORY_OPENABLE);
     i.setType("*/*");
-    i.addFlags(
-        Intent.FLAG_GRANT_READ_URI_PERMISSION
-            | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-            | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
-    if (uri != null) {
-      i.putExtra(DocumentsContract.EXTRA_INITIAL_URI, uri);
-    }
+    i.addFlags(fullWriteGrantFlags());
+    i.putExtra(DocumentsContract.EXTRA_INITIAL_URI, androidDataInitialUri());
     startActivityForResult(i, request);
   }
 
@@ -221,20 +234,18 @@ public class MainActivity extends Activity {
       open();
       return;
     }
-    int writeFlags =
-        Intent.FLAG_GRANT_READ_URI_PERMISSION
-            | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-            | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION;
+    int writeFlags = fullWriteGrantFlags();
     Intent editIntent = new Intent(Intent.ACTION_EDIT);
     editIntent.setDataAndType(uri, mime());
     editIntent.addFlags(writeFlags);
-    editIntent.putExtra(DocumentsContract.EXTRA_INITIAL_URI, uri);
+    editIntent.putExtra(DocumentsContract.EXTRA_INITIAL_URI, androidDataInitialUri());
     try {
       startActivityForResult(Intent.createChooser(editIntent, "Edit document"), REEDIT);
     } catch (ActivityNotFoundException ex) {
       Intent viewIntent = new Intent(Intent.ACTION_VIEW);
       viewIntent.setDataAndType(uri, mime());
       viewIntent.addFlags(writeFlags);
+      viewIntent.putExtra(DocumentsContract.EXTRA_INITIAL_URI, androidDataInitialUri());
       try {
         startActivityForResult(Intent.createChooser(viewIntent, "Open document"), REEDIT);
       } catch (ActivityNotFoundException ignored) {
@@ -321,14 +332,9 @@ public class MainActivity extends Activity {
     Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
     i.addCategory(Intent.CATEGORY_OPENABLE);
     i.setType(mime());
-    i.addFlags(
-        Intent.FLAG_GRANT_READ_URI_PERMISSION
-            | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-            | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+    i.addFlags(fullWriteGrantFlags());
     i.putExtra(Intent.EXTRA_TITLE, filename);
-    if (uri != null) {
-      i.putExtra(DocumentsContract.EXTRA_INITIAL_URI, uri);
-    }
+    i.putExtra(DocumentsContract.EXTRA_INITIAL_URI, androidDataInitialUri());
     startActivityForResult(i, CREATE);
   }
 
