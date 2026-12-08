@@ -4,13 +4,16 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.UriPermission;
+import android.database.Cursor;
 import android.graphics.Typeface;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.ParcelFileDescriptor;
 import android.provider.DocumentsContract;
+import android.provider.OpenableColumns;
 import android.text.Editable;
 import android.text.TextWatcher;
 import android.util.Log;
@@ -29,14 +32,19 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
 public class MainActivity extends Activity {
-  static final int OPEN = 10, CREATE = 11, REEDIT = 12;
+  static final int OPEN = 10, CREATE = 11, REEDIT = 12, OPEN_TREE = 13;
   static final String EXTERNAL_STORAGE_DOC_AUTHORITY = "com.android.externalstorage.documents";
   static final String ANDROID_DATA_DOC_ID = "primary:Android/data";
+  static final String PREFS_NAME = "quickedit_plus_prefs";
+  static final String PREF_LAST_TREE_URI = "last_tree_uri";
+
   EditText editor;
   TextView name, status;
   Uri uri;
@@ -109,10 +117,13 @@ public class MainActivity extends Activity {
     bar.setGravity(Gravity.CENTER_VERTICAL);
     TextView title = new TextView(this);
     title.setText("QuickEdit Plus");
-    title.setTextSize(22);
+    title.setTextSize(20);
     title.setTextColor(0xff14243a);
     title.setTypeface(null, 1);
     bar.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
+    Button f = btn("Folder");
+    f.setOnClickListener(v -> openFolder());
+    bar.addView(f);
     Button o = btn("Open");
     o.setOnClickListener(v -> open());
     bar.addView(o);
@@ -200,35 +211,159 @@ public class MainActivity extends Activity {
     setStatus("New document");
   }
 
-  void open() {
-    launchOpen(OPEN);
+  Uri getSavedTreeUri() {
+    SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+    String saved = prefs.getString(PREF_LAST_TREE_URI, null);
+    if (saved != null) {
+      Uri parsed = Uri.parse(saved);
+      if (hasPersistedTreePermission(parsed)) return parsed;
+    }
+    try {
+      for (UriPermission p : getContentResolver().getPersistedUriPermissions()) {
+        if (DocumentsContract.isTreeUri(p.getUri()) && (p.isReadPermission() || p.isWritePermission())) {
+          return p.getUri();
+        }
+      }
+    } catch (Exception ignored) {
+    }
+    return null;
   }
 
-  Uri androidDataInitialUri() {
-    return uri != null
-        ? uri
-        : DocumentsContract.buildDocumentUri(EXTERNAL_STORAGE_DOC_AUTHORITY, ANDROID_DATA_DOC_ID);
+  boolean hasPersistedTreePermission(Uri treeUri) {
+    if (treeUri == null) return false;
+    try {
+      for (UriPermission p : getContentResolver().getPersistedUriPermissions()) {
+        if (treeUri.equals(p.getUri()) && (p.isReadPermission() || p.isWritePermission())) {
+          return true;
+        }
+      }
+    } catch (Exception ignored) {
+    }
+    return false;
+  }
+
+  void saveTreeUri(Uri treeUri) {
+    if (treeUri == null) return;
+    getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+        .edit()
+        .putString(PREF_LAST_TREE_URI, treeUri.toString())
+        .apply();
+  }
+
+  Uri androidDataTreeInitialUri() {
+    return DocumentsContract.buildTreeDocumentUri(EXTERNAL_STORAGE_DOC_AUTHORITY, ANDROID_DATA_DOC_ID);
+  }
+
+  Uri androidDataDocumentInitialUri() {
+    Uri tree = getSavedTreeUri();
+    if (tree != null) {
+      String treeDocId = DocumentsContract.getTreeDocumentId(tree);
+      return DocumentsContract.buildDocumentUriUsingTree(tree, treeDocId);
+    }
+    if (uri != null) return uri;
+    return DocumentsContract.buildDocumentUri(EXTERNAL_STORAGE_DOC_AUTHORITY, ANDROID_DATA_DOC_ID);
   }
 
   Intent withWriteFlags(Intent intent, Uri targetUri) {
     int flags =
         Intent.FLAG_GRANT_READ_URI_PERMISSION
             | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-            | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION;
+            | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+            | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION;
     intent.addFlags(flags);
     intent.putExtra("android.content.extra.SHOW_ADVANCED", true);
-    if (targetUri != null) {
+    if (targetUri != null && Build.VERSION.SDK_INT >= 26) {
       intent.putExtra(DocumentsContract.EXTRA_INITIAL_URI, targetUri);
     }
     return intent;
+  }
+
+  void openFolder() {
+    Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+    withWriteFlags(i, androidDataTreeInitialUri());
+    try {
+      startActivityForResult(i, OPEN_TREE);
+    } catch (ActivityNotFoundException e) {
+      setStatus("Folder picker unavailable on this device");
+    }
+  }
+
+  void open() {
+    Uri tree = getSavedTreeUri();
+    if (tree != null) {
+      showTreeBrowser(tree, DocumentsContract.getTreeDocumentId(tree));
+      return;
+    }
+    launchOpen(OPEN);
   }
 
   void launchOpen(int request) {
     Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
     i.addCategory(Intent.CATEGORY_OPENABLE);
     i.setType("*/*");
-    withWriteFlags(i, androidDataInitialUri());
+    withWriteFlags(i, androidDataDocumentInitialUri());
     startActivityForResult(i, request);
+  }
+
+  void showTreeBrowser(Uri treeUri, String currentDocId) {
+    Uri childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, currentDocId);
+    List<String> labels = new ArrayList<>();
+    List<String> docIds = new ArrayList<>();
+    List<Boolean> isDirs = new ArrayList<>();
+
+    String treeRootId = DocumentsContract.getTreeDocumentId(treeUri);
+    if (!treeRootId.equals(currentDocId)) {
+      int slash = currentDocId.lastIndexOf('/');
+      String parentId = slash > 0 ? currentDocId.substring(0, slash) : treeRootId;
+      if (!parentId.startsWith(treeRootId)) parentId = treeRootId;
+      labels.add(".. (Parent folder)");
+      docIds.add(parentId);
+      isDirs.add(true);
+    }
+
+    String[] projection = new String[] {
+      DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+      DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+      DocumentsContract.Document.COLUMN_MIME_TYPE
+    };
+
+    try (Cursor c = getContentResolver().query(childrenUri, projection, null, null, null)) {
+      if (c != null) {
+        while (c.moveToNext()) {
+          String id = c.getString(0);
+          String disp = c.getString(1);
+          String m = c.getString(2);
+          boolean dir = DocumentsContract.Document.MIME_TYPE_DIR.equals(m);
+          labels.add((dir ? "[DIR] " : "") + disp);
+          docIds.add(id);
+          isDirs.add(dir);
+        }
+      }
+    } catch (Exception e) {
+      Log.w("QuickEditPlus", "Tree query failed; falling back to system picker", e);
+      launchOpen(OPEN);
+      return;
+    }
+
+    AlertDialog.Builder b = new AlertDialog.Builder(this);
+    b.setTitle(currentDocId);
+    if (labels.isEmpty()) {
+      b.setMessage("Folder is empty.");
+    } else {
+      b.setItems(labels.toArray(new String[0]), (dialog, which) -> {
+        String pickedId = docIds.get(which);
+        if (isDirs.get(which)) {
+          showTreeBrowser(treeUri, pickedId);
+        } else {
+          Uri docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, pickedId);
+          read(docUri);
+        }
+      });
+    }
+    b.setNeutralButton("Change Folder", (d, w) -> openFolder());
+    b.setNegativeButton("System Picker", (d, w) -> launchOpen(OPEN));
+    b.setPositiveButton("Close", null);
+    b.show();
   }
 
   void launchReEdit() {
@@ -286,6 +421,10 @@ public class MainActivity extends Activity {
           if (readOnly && (p.isReadPermission() || p.isWritePermission())) return true;
           if (!readOnly && p.isWritePermission()) return true;
         }
+        if (DocumentsContract.isTreeUri(p.getUri()) && u.toString().startsWith(p.getUri().toString())) {
+          if (readOnly && (p.isReadPermission() || p.isWritePermission())) return true;
+          if (!readOnly && p.isWritePermission()) return true;
+        }
       }
     } catch (Exception ignored) {
     }
@@ -331,14 +470,25 @@ public class MainActivity extends Activity {
     Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
     i.addCategory(Intent.CATEGORY_OPENABLE);
     i.setType(mime());
-    withWriteFlags(i, androidDataInitialUri());
+    withWriteFlags(i, androidDataDocumentInitialUri());
     i.putExtra(Intent.EXTRA_TITLE, filename);
     startActivityForResult(i, CREATE);
   }
 
   String display(Uri u) {
+    try (Cursor c = getContentResolver().query(u, new String[] {OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+      if (c != null && c.moveToFirst()) {
+        String disp = c.getString(0);
+        if (disp != null && !disp.isEmpty()) return disp;
+      }
+    } catch (Exception ignored) {
+    }
     String s = u.getLastPathSegment();
-    return s == null ? "Opened file" : s.substring(s.lastIndexOf('/') + 1);
+    if (s == null) return "Opened file";
+    int slash = s.lastIndexOf('/');
+    int colon = s.lastIndexOf(':');
+    int idx = Math.max(slash, colon);
+    return idx >= 0 ? s.substring(idx + 1) : s;
   }
 
   void read(Uri u) {
@@ -408,9 +558,15 @@ public class MainActivity extends Activity {
   }
 
   boolean hasPersistedWrite(Uri u) {
+    if (u == null) return false;
     try {
       for (UriPermission p : getContentResolver().getPersistedUriPermissions()) {
         if (u.equals(p.getUri()) && p.isWritePermission()) return true;
+        if (DocumentsContract.isTreeUri(p.getUri())
+            && u.toString().startsWith(p.getUri().toString())
+            && p.isWritePermission()) {
+          return true;
+        }
       }
     } catch (Exception ignored) {
     }
@@ -486,6 +642,13 @@ public class MainActivity extends Activity {
     super.onActivityResult(r, c, d);
     if (c != RESULT_OK || d == null || d.getData() == null) return;
     Uri u = d.getData();
+    if (r == OPEN_TREE) {
+      captureIntentAccess(d, u);
+      saveTreeUri(u);
+      setStatus("Folder access granted: " + DocumentsContract.getTreeDocumentId(u));
+      showTreeBrowser(u, DocumentsContract.getTreeDocumentId(u));
+      return;
+    }
     if (r == OPEN || r == CREATE || r == REEDIT) {
       captureIntentAccess(d, u);
       if (r == OPEN) read(u);
